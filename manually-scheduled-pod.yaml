@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: manually-scheduled-nginx
+spec:
+  nodeName: learning-cluster-worker2
+  containers:
+    - name: nginx
+      image: nginx

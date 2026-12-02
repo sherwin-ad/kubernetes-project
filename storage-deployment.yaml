@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storage-web
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: storage-web
+  template:
+    metadata:
+      labels:
+        app: storage-web
+    spec:
+      containers:
+        - name: nginx
+          image: nginx
+          volumeMounts:
+            - name: web-content
+              mountPath: /usr/share/nginx/html
+      volumes:
+        - name: web-content
+          persistentVolumeClaim:
+            claimName: web-content
