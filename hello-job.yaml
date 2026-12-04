@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: shared-files
+  namespace: objects-lab
+  labels:
+    app: shared-files
+spec:
+  containers:
+    - name: writer
+      image: busybox:1.36
+      command:
+        - sh
+        - -c
+        - |
+          while true; do
+            date > /shared/current-time.txt
+            sleep 5
+          done
+      volumeMounts:
+        - name: shared-data
+          mountPath: /shared
+    - name: reader
+      image: busybox:1.36
+      command:
+        - sh
+        - -c
+        - |
+          while true; do
+            cat /shared/current-time.txt 2>/dev/null || true
+            sleep 10
+          done
+      volumeMounts:
+        - name: shared-data
+          mountPath: /shared
+          readOnly: true
+  volumes:
+    - name: shared-data
+      emptyDir: {}
