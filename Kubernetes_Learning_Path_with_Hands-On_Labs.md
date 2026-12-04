@@ -1291,13 +1291,15 @@ kubectl rollout history deployment web --revision=1
 
 ---
 
-# Module 5: Services
+# Module 5: Services and Networking
 
 ## Learn
 
 - ClusterIP
 - NodePort
 - LoadBalancer
+- Service discovery and DNS
+- NetworkPolicy
 
 ## Lab 5: Expose an Application
 
@@ -1349,6 +1351,190 @@ You can open the service directly from PowerShell with:
 ```powershell
 minikube service web
 ```
+
+## Lab 5B: Explore Services, DNS, and Network Policies
+
+This lab uses its own Namespace so it does not change the earlier `web` Service. It compares an internal ClusterIP Service with a NodePort Service, tests Kubernetes Service DNS from a Pod, and demonstrates how NetworkPolicy can restrict Pod traffic.
+
+### 1. Create an isolated namespace and a sample application
+
+```powershell
+kubectl create namespace networking-lab
+kubectl create deployment web -n networking-lab --image=nginx:1.25 --replicas=2
+kubectl rollout status deployment/web -n networking-lab
+kubectl get pods -n networking-lab -o wide
+```
+
+Wait until both Pods show `Running` and `READY 1/1`. A Deployment manages the replicas; Services use the matching `app=web` labels to find them.
+
+### 2. Create ClusterIP and NodePort Services
+
+Create a ClusterIP Service for in-cluster access:
+
+```powershell
+kubectl expose deployment web -n networking-lab `
+  --name=web --type=ClusterIP --port=80 --target-port=80
+```
+
+Create a NodePort Service for access through a node port:
+
+```powershell
+kubectl expose deployment web -n networking-lab `
+  --name=web-nodeport --type=NodePort --port=80 --target-port=80
+```
+
+Inspect both Services and their endpoints:
+
+```powershell
+kubectl get services -n networking-lab -o wide
+kubectl get endpoints -n networking-lab
+```
+
+Both Services should have endpoints corresponding to the ready `web` Pods. The `web` Service should have type `ClusterIP`; the `web-nodeport` Service should show a port mapping such as `80:30xxx/TCP`.
+
+### 3. Compare ClusterIP and NodePort access
+
+A ClusterIP is reachable only from inside the cluster. Start a temporary client Pod:
+
+```powershell
+kubectl run net-client -n networking-lab `
+  --image=busybox:1.36 --restart=Never `
+  --command -- sh -c "sleep 3600"
+kubectl wait -n networking-lab --for=condition=Ready pod/net-client --timeout=90s
+```
+
+Request the application through its ClusterIP Service name:
+
+```powershell
+kubectl exec -n networking-lab net-client -- `
+  wget -T 5 -qO- http://web/
+```
+
+The response should contain the default NGINX welcome page HTML. This request stays inside the cluster; the Pod does not need to know the changing IP addresses of the backend Pods.
+
+A NodePort exposes the Service on a port on each node. On Minikube, get a host-accessible URL and test it:
+
+```powershell
+kubectl get service web-nodeport -n networking-lab
+minikube service web-nodeport -n networking-lab --url
+```
+
+Open the printed URL in a browser or request it with `curl.exe`. Depending on the Minikube driver, `minikube service --url` may keep running to provide a tunnel; leave that terminal open while testing. A ClusterIP is for internal access, while NodePort provides node-level access and typically sits behind a load balancer in production.
+
+### 4. Discover a Service using Kubernetes DNS
+
+Kubernetes DNS gives Services stable names. Query the short Service name from the client Pod:
+
+```powershell
+kubectl exec -n networking-lab net-client -- nslookup web
+```
+
+The DNS response should include the ClusterIP for `web`. A Service can also be addressed by its fully qualified name:
+
+```text
+web.networking-lab.svc.cluster.local
+```
+
+Test that fully qualified name:
+
+```powershell
+kubectl exec -n networking-lab net-client -- `
+  wget -T 5 -qO- http://web.networking-lab.svc.cluster.local/
+```
+
+The fully qualified form is useful when connecting across Namespaces. Within the same Namespace, clients can normally use just the Service name.
+
+### 5. Check whether the cluster enforces NetworkPolicy
+
+NetworkPolicy support depends on the cluster's network plugin (CNI). Some local-cluster configurations accept NetworkPolicy objects but do not enforce them. The following test is meaningful only when the CNI supports NetworkPolicy enforcement.
+
+Create a second client Pod to compare allowed and disallowed traffic:
+
+```powershell
+kubectl run net-outsider -n networking-lab `
+  --image=busybox:1.36 --restart=Never `
+  --command -- sh -c "sleep 3600"
+kubectl wait -n networking-lab --for=condition=Ready pod/net-outsider --timeout=90s
+```
+
+Create `default-deny-ingress.yaml`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: networking-lab
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+```
+
+Apply the policy. It selects every Pod in this Namespace and denies ingress to them:
+
+```powershell
+kubectl apply -f default-deny-ingress.yaml
+kubectl get networkpolicy -n networking-lab
+```
+
+Create `allow-client-to-web.yaml`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-client-to-web
+  namespace: networking-lab
+spec:
+  podSelector:
+    matchLabels:
+      app: web
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: net-client
+      ports:
+        - protocol: TCP
+          port: 80
+```
+
+Apply it and test both clients:
+
+```powershell
+kubectl apply -f allow-client-to-web.yaml
+kubectl exec -n networking-lab net-client -- `
+  wget -T 5 -qO- http://web/
+kubectl exec -n networking-lab net-outsider -- `
+  wget -T 3 -qO- http://web/
+```
+
+The `net-client` request should succeed. The `net-outsider` request should time out or fail because it is not allowed by the policy. If both requests succeed, the cluster's CNI may not enforce NetworkPolicy; do not treat that result as a working isolation test. NetworkPolicies are additive, and this policy allows only matching client Pods to connect to the selected `app=web` Pods on TCP port 80. It does not restrict egress.
+
+### 6. Clean up
+
+Delete the lab Namespace to remove its Deployments, Services, Pods, and NetworkPolicies:
+
+```powershell
+kubectl delete namespace networking-lab
+```
+
+Delete the two policy manifest files from the repository directory if you created them there:
+
+```powershell
+Remove-Item default-deny-ingress.yaml, allow-client-to-web.yaml -ErrorAction SilentlyContinue
+```
+
+### Services and Networking References
+
+- [NodePort Service](https://www.geeksforgeeks.org/devops/kubernetes-nodeport-service/)
+- [Cluster IP vs Node-Port](https://www.geeksforgeeks.org/devops/kubernetes-cluster-ip-vs-node-port/)
+- [Service](https://www.geeksforgeeks.org/devops/kubernetes-services/)
+- [Service DNS](https://www.geeksforgeeks.org/devops/kubernetes-service-dns/)
+- [Network Policies](https://www.geeksforgeeks.org/devops/how-to-use-kubernetes-network-policies/)
 
 ---
 
